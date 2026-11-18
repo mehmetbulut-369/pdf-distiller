@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 samples/bench_*.pdf
 .DS_Store
+build/
+dist/
