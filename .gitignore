@@ -6,3 +6,4 @@ samples/bench_*.pdf
 .DS_Store
 build/
 dist/
+corpus_report.json
