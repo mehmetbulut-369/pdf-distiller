@@ -2,8 +2,9 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-samples/bench_*.pdf
+tests/samples/bench_*.pdf
 .DS_Store
 build/
 dist/
 corpus_report.json
+*.egg-info/
