@@ -79,7 +79,13 @@ Do not make the engine depend on a UI.
   by ≥ 80 % are one group: PowerPoint exports a picture's shadow as a separate grey image under it, and a
   circle is a fill plus a stroke. A single text centred in a small, not black graphic is its label (the "E" on
   an icon); one text box over a row of such icons joins them. A user's choice on any member carries to the
-  others ("keep" wins); a tier's removal carries only to graphics, never to text or protected images.
+  others ("keep" wins); a tier's removal carries to graphics but not to protected images, and to the label
+  text only once every graphic of the group is gone (the one exception to "tiers never remove text").
+- **Grouped graphics repeat by look** (`unit_looks`): shape signatures contain the position, so a link icon
+  placed differently on each slide never counted as repeated. Graphics in a companion group are also matched
+  by kind + size + colour; that counts for "repeated" and for signature choices (`page_elements` reports the
+  look as `sig`, so "remove on all pages" reaches every copy). Plain shapes keep position signatures: equal
+  formula frames or table cells on many pages are not theme elements.
 - **Word counter** gets its text from pdfium (which decodes font encodings); text in removed boxes is
   subtracted from the count.
 - **pdfium is not thread-safe and can crash on hostile files:** every pdfium call (page images, ink, text,

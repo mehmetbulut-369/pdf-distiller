@@ -114,8 +114,9 @@ def _follow(units, d: set, own: dict, labels: dict, forced_keep: set) -> None:
 
     A user's choice on any member (element, signature or region) carries to the members without one;
     "keep" wins over "remove". Without a choice, a member removed by a tier takes the other graphics
-    with it, except protected ones (text images, cropped images). Label texts only follow a user's
-    choice, because tiers never remove text.
+    with it, except protected ones (text images, cropped images). Label texts follow a user's choice,
+    and a tier's removal only once every graphic of the group is gone (the one exception to "tiers
+    never remove text": an icon's letter alone means nothing).
     """
     for members, texts in units:
         choices = {own[i] for i in members + texts if i in own}
@@ -126,6 +127,37 @@ def _follow(units, d: set, own: dict, labels: dict, forced_keep: set) -> None:
                     (d.add if remove else d.discard)(i)
         elif any(i in d for i in members):
             d.update(i for i in members if i not in forced_keep and labels.get(i) != "text_image")
+            if all(i in d for i in members):  # an icon's letter alone on the paper means nothing
+                d.update(texts)
+
+
+def _look(e) -> str:
+    """What an element looks like, wherever it stands: images by content (their signature already is),
+    shapes by kind, size (2 pt steps) and colour."""
+    if e.kind == IMAGE:
+        return e.sig
+    parts = e.sig.split(":")
+    colour = ":".join(parts[2:]) if e.kind != SHADING else parts[1]
+    return "look:%s:%d,%d:%s" % (e.kind, round((e.bbox[2] - e.bbox[0]) / 2), round((e.bbox[3] - e.bbox[1]) / 2),
+                                 colour)
+
+
+def unit_looks(pages: list[PageInfo], links: dict) -> tuple[dict, dict]:
+    """({id: look}, {look: pages}) for the graphics of companion groups (icons, pictures with shadows).
+
+    Signatures of shapes contain their position, so a link icon placed differently on every slide never
+    counted as repeated. Only grouped graphics are matched by look: a plain rectangle of the same size and
+    colour (a formula frame, a table cell) on many pages is not a theme element.
+    """
+    by_id = {e.id: e for p in pages for e in p.elements}
+    look_of: dict[str, str] = {}
+    look_pages: dict[str, set] = defaultdict(set)
+    for pg, units in links.items():
+        for members, _ in units:
+            for i in members:
+                look_of[i] = lk = _look(by_id[i])
+                look_pages[lk].add(pg)
+    return look_of, look_pages
 
 
 def signature_pages(pages: list[PageInfo]) -> dict[str, set]:
@@ -137,7 +169,8 @@ def signature_pages(pages: list[PageInfo]) -> dict[str, set]:
 
 
 def classify(pages: list[PageInfo], s: Settings, ov: Overrides, sig_pages: dict | None = None,
-             img_feats: dict | None = None, forced_keep: set | None = None, links: dict | None = None):
+             img_feats: dict | None = None, forced_keep: set | None = None, links: dict | None = None,
+             looks: tuple | None = None):
     """Returns (drops: {page: {id,...}}, labels: {id: class}).
 
     classes:     white | background | repeated | large | other | text | text_repeated | text_image
@@ -145,11 +178,14 @@ def classify(pages: list[PageInfo], s: Settings, ov: Overrides, sig_pages: dict 
                  automatically (setting)
     forced_keep: cropped images – kept unless the user explicitly says "remove"
     links:       companion_links(pages), computed once per analysis; groups share one fate (_follow)
+    looks:       unit_looks(pages, links); a grouped graphic also repeats, and is matched by a
+                 signature choice, by its look wherever it stands
     """
     img_feats = img_feats or {}
     forced_keep = forced_keep or set()
     sig_pages = sig_pages if sig_pages is not None else signature_pages(pages)
     links = links if links is not None else companion_links(pages)
+    look_of, look_pages = looks if looks is not None else unit_looks(pages, links)
     n = len(pages)
     min_pages = max(2, math.ceil(s.repeat_ratio * n)) if n > 1 else 10 ** 9
 
@@ -181,8 +217,9 @@ def classify(pages: list[PageInfo], s: Settings, ov: Overrides, sig_pages: dict 
             white = e.lum > WHITE_LUM  # raster images have lum=0.5, so this only affects fills/strokes/masks
             visual = e.kind in (FILL, IMAGE, SHADING)
             is_bg = visual and not white and e.area >= s.background_coverage
+            look = look_of.get(e.id)
             is_rep = (not white and e.area >= REPEAT_MIN_AREA
-                      and len(sig_pages.get(e.sig, ())) >= min_pages)
+                      and max(len(sig_pages.get(e.sig, ())), len(look_pages.get(look, ()))) >= min_pages)
             is_large = visual and not white and e.area >= s.large_threshold
 
             f = img_feats.get(e.sig) if e.kind == IMAGE else None
@@ -211,7 +248,7 @@ def classify(pages: list[PageInfo], s: Settings, ov: Overrides, sig_pages: dict 
             )
             if text_img and s.keep_text_images:
                 drop = False
-            o = el_ov.get(e.id) or sig_ov.get(e.sig)
+            o = el_ov.get(e.id) or sig_ov.get(e.sig) or (sig_ov.get(look) if look else None)
             if o:
                 own[e.id] = o
             if o == "remove":

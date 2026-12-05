@@ -449,7 +449,9 @@ def test_removing_an_icon_takes_its_outline_and_letter(companions):
     fill, stroke, letter = (_at(companions, k, 664, 214) for k in ("fill", "stroke", "text"))
     drops, _ = companions.decide(Settings(), Overrides(elements={fill.id: "remove"}))
     assert {fill.id, stroke.id, letter.id} <= drops[0]
-    assert letter.id not in companions.decide(tier_settings(3), Overrides())[0][0]  # tiers never remove text
+    tier3 = companions.decide(tier_settings(3), Overrides())[0][0]
+    assert letter.id in tier3  # a tier removing the whole icon takes its letter, but no other text
+    assert _at(companions, "text", 110, 110).id not in tier3
     pair = _at(companions, "text", 614, 214)
     assert pair.id == _at(companions, "text", 645, 214).id  # "E   E" is one box over two icons
     drops, _ = companions.decide(Settings(), Overrides(elements={_at(companions, "fill", 612, 214).id: "remove"}))
@@ -461,3 +463,31 @@ def test_highlight_and_bracket_do_not_take_the_text(companions):
         g = _at(companions, "fill", x, y)
         drops, _ = companions.decide(Settings(), Overrides(elements={g.id: "remove"}))
         assert drops[0] == {g.id}
+
+
+def test_icon_placed_differently_on_every_page_repeats():
+    """A link icon wandering across the slides is a repeated theme element; an equally sized plain
+    rectangle (a formula frame) wandering the same way is not."""
+    pdf = pikepdf.new()
+    fnt = make_samples.font(pdf)
+    for i in range(4):
+        x, y = 500 + 30 * i, 40 + 50 * i
+        c = "q 1 1 1 rg 0 0 720 405 re f Q\n"
+        c += f"q 1 0.6 0.1 rg {x} {y} 28 28 re f Q q 0.8 0.3 0 RG {x} {y} 28 28 re S Q\n"
+        c += make_samples.text(x + 10, y + 9, 14, "E", (1, 1, 1))
+        c += f"q 0.2 0.3 0.8 rg {100 + 40 * i} {300 - 30 * i} 28 28 re f Q\n"
+        make_samples.add_page(pdf, c, {}, fnt)
+    d = reanalyze(_bytes(pdf))
+    drops, labels = d.decide(tier_settings(1), Overrides())
+    for p in range(4):
+        icon = [e for e in d.pages[p].elements if e.kind != "text" and e.bbox[0] >= 499 and e.lum < 0.95]
+        letter = next(e for e in d.pages[p].elements if e.kind == "text")
+        frame = next(e for e in d.pages[p].elements if e.kind == "fill" and 0.2 < e.lum < 0.4)
+        assert len(icon) == 2 and all(labels[e.id] == "repeated" and e.id in drops[p] for e in icon)
+        assert letter.id in drops[p]  # the letter goes with its icon
+        assert labels[frame.id] == "other" and frame.id not in drops[p]
+    # "remove on all pages" from the menu uses the look the page list reports
+    item = next(e for e in d.page_elements(2, Settings(), Overrides()) if e["kind"] == "fill" and 0.5 < e["lum"] < 0.9)
+    assert item["pages_with_sig"] == 4
+    drops, _ = d.decide(Settings(), Overrides(signatures={item["sig"]: "remove"}))
+    assert all(len(drops[p]) == 3 for p in range(4))
