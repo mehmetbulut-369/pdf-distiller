@@ -1,7 +1,8 @@
 """Desktop-only glue (pywebview): open files by path, the recent-files list, one window per document.
 
 Nothing here is reachable over HTTP. The page calls these methods through pywebview's JS bridge, so no
-web page can make the local server read an arbitrary path. Files are only read, never written.
+web page can make the local server read an arbitrary path. Files are only written where the user picks in a
+save dialog.
 
 Each window has its own Api object, so it knows which documents it shows; closing the window frees them.
 """
@@ -48,6 +49,27 @@ class Api:
         w = self._window or webview.active_window()
         res = w.create_file_dialog(webview.FileDialog.OPEN, file_types=("PDF (*.pdf)",))
         return res[0] if res else None
+
+    def save(self, name: str, doc_id: str | None = None, job: dict | None = None, text: str | None = None):
+        """The window's WebKit shows a downloaded PDF full-screen instead of saving it: save it ourselves.
+        The print PDF (doc_id + job) or a text file (text). Returns the chosen path, None if cancelled."""
+        import webview
+        from app.server import Job, export
+        w = self._window or webview.active_window()
+        res = w.create_file_dialog(webview.FileDialog.SAVE, save_filename=name)
+        path = res if isinstance(res, str) else (res[0] if res else None)
+        if not path:
+            return None
+        try:
+            data = export(doc_id, Job(**(job or {}))).body if text is None else text.encode("utf-8")
+            tmp = Path(path).with_name(f".{Path(path).name}.tmp")
+            tmp.write_bytes(data)
+            tmp.replace(path)
+        except HTTPException as e:
+            return {"error": e.detail}
+        except OSError:
+            return {"error": "error.save_failed"}
+        return path
 
     def open(self, path: str) -> dict:
         p = Path(path)
