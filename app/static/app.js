@@ -1060,9 +1060,11 @@ function exportCsv() {
   const list = visibleWords();
   const rows = [[t("csv.word"), t("csv.count"), t("csv.page_count"), t("csv.pages")], ...list.map((w) => [w.w, w.n, w.pages.length, w.pages.map((p) => p + 1).join(" ")])];
   const csv = "﻿" + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\n");
+  const name = `${docStem()}_${t("file.words_suffix")}.csv`;
+  if (desk()) return desk().save(name, null, null, csv).then((r) => r?.error && toast(t(r.error), true));
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-  a.download = `${docStem()}_${t("file.words_suffix")}.csv`; a.click();
+  a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
@@ -1134,12 +1136,17 @@ async function doExport() {
   const show = gain >= 1 ? playWorld(before, before + gain) : null;
   let ok = false;
   try {
-    const r = await post(`/api/doc/${state.doc.id}/export`, job({ ops: state.ops }));
-    const blob = await r.blob();
     const name = `${docStem()}_${t("file.print_suffix")}.pdf`; // the client names the file: suffix depends on the language
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = name; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    if (desk()) { // desktop: a save dialog; the window's WebKit would show the PDF full-screen instead of saving it
+      const r = await desk().save(name, state.doc.id, job({ ops: state.ops }));
+      if (!r) return; // cancelled: nothing saved, no dots counted
+      if (r.error) throw new Error(t(r.error));
+    } else {
+      const blob = await (await post(`/api/doc/${state.doc.id}/export`, job({ ops: state.ops }))).blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }
     toast(t("export.done", { name }));
     ok = true;
     if (saved > done) setCredit(key, saved);
