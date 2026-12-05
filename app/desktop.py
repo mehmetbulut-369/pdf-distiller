@@ -54,6 +54,7 @@ class Api:
         """The window's WebKit shows a downloaded PDF full-screen instead of saving it: save it ourselves.
         The print PDF (doc_id + job) or a text file (text). Returns the chosen path, None if cancelled."""
         import webview
+
         from app.server import Job, export
         w = self._window or webview.active_window()
         res = w.create_file_dialog(webview.FileDialog.SAVE, save_filename=name)
