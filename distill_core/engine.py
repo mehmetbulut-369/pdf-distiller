@@ -24,7 +24,7 @@ import pikepdf
 import pypdfium2 as pdfium
 
 from . import render
-from .classify import classify, signature_pages
+from .classify import classify, companion_links, signature_pages
 from .images import process_images
 from .imgfeat import image_features
 from .interpreter import Caches, PageWalker, apply, invert, page_box, page_rotation, user_to_view, view_mapper, view_to_user
@@ -177,6 +177,7 @@ class DistillDocument:
                 raise RuntimeError("pdfium cannot read the file, not even after repair")
         self.pages: list[PageInfo] = []
         self.sig_pages: dict = {}
+        self.links: dict = {}                   # companion_links: elements removed/kept together
         self._decisions: dict = {}
         self._region_n: dict = {}               # region box -> pages with text in it
         self._text_boxes = None                  # [page, x0, y0, x1, y1] of every text box (region_pages)
@@ -211,6 +212,7 @@ class DistillDocument:
             self.img_feats = _features_for(self.pdf, self.pages)
         self.failed_pages = [p.index for p in self.pages if p.failed]
         self.sig_pages = signature_pages(self.pages)
+        self.links = companion_links(self.pages)
         self._by_id = {e.id: e for p in self.pages for e in p.elements}
         self._by_sig: dict = defaultdict(list)
         for p in self.pages:
@@ -235,7 +237,8 @@ class DistillDocument:
         r = self._decisions.get(key)
         if r is None:
             clips, forced = self._manual_clips(ov)
-            drops, labels = classify(self.pages, s, ov, self.sig_pages, self.img_feats, forced)
+            drops, labels = classify(self.pages, s, ov, self.sig_pages, self.img_feats, forced,
+                                    self.links)
             if s.auto_crop_photos:
                 self._auto_clips(clips, drops)
             r = (drops, labels, clips)

@@ -21,6 +21,113 @@ def in_region(view, box) -> bool:
     return box[1] <= cy <= box[3] and view[0] < box[2] and view[2] > box[0]
 
 
+LINK_IOU = 0.8            # two graphics covering (almost) the same box are one thing: shadow + picture, fill + outline
+LINK_MIN_AREA = 0.0005    # glyph-sized fills (formulas drawn as paths) are not linked
+BADGE_MAX_AREA = 0.005    # a text inside a graphic this small is its label ("E" on an icon)
+BADGE_MIN_LUM = 0.2       # ...and is not a black shape
+BADGE_MAX_TEXT = 0.6      # ...if it fills at most this share of its width (a highlight behind a formula is filled)
+BADGE_CENTRE = 0.15       # ...and sits in its middle (offset as a share of the graphic's width/height)
+
+
+def _iou(a, b) -> float:
+    ox = min(a[2], b[2]) - max(a[0], b[0])
+    oy = min(a[3], b[3]) - max(a[1], b[1])
+    if ox <= 0 or oy <= 0:
+        return 0.0
+    inter = ox * oy
+    return inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter)
+
+
+def _inside(t, h) -> bool:
+    return t[0] >= h[0] and t[1] >= h[1] and t[2] <= h[2] and t[3] <= h[3]
+
+
+def companion_links(pages: list[PageInfo]) -> dict[int, list]:
+    """Elements the reader sees as one thing, so they are removed and kept together.
+
+    {page: [(graphic ids, label text ids), ...]}. Graphics whose boxes overlap by LINK_IOU form one
+    group (PowerPoint draws a picture's shadow as a separate image under it; a circle is a fill plus
+    a stroke). A single text centred in a small graphic is that graphic's label (the "E" on an icon).
+    """
+    out: dict[int, list] = {}
+    for p in pages:
+        g = sorted((e for e in p.elements if e.kind != TEXT and e.lum <= WHITE_LUM and e.area >= LINK_MIN_AREA),
+                   key=lambda e: e.view[0])
+        parent = {e.id: e.id for e in g}
+
+        def root(i, parent=parent):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for a_i, a in enumerate(g):
+            w = a.view[2] - a.view[0]
+            for b in g[a_i + 1:]:
+                if b.view[0] - a.view[0] > (1 - LINK_IOU) * w:  # IoU <= overlap width / a's width; sorted by x0
+                    break
+                if _iou(a.view, b.view) >= LINK_IOU:
+                    parent[root(b.id)] = root(a.id)
+        texts = [e for e in p.elements if e.kind == TEXT]
+        # black fills of this size are maths (brackets drawn as paths), not icons
+        badges = [h for h in g if h.area <= BADGE_MAX_AREA and (h.kind == IMAGE or h.lum >= BADGE_MIN_LUM)]
+        pairs, used = [], set()
+        for h in badges:
+            hv, hw, hh = h.view, h.view[2] - h.view[0], h.view[3] - h.view[1]
+            inside = [t for t in texts if _inside(t.view, hv)]
+            if len(inside) != 1:  # frames around formulas hold several boxes
+                continue
+            t = inside[0].view
+            if (t[2] - t[0] <= BADGE_MAX_TEXT * hw
+                    and abs((t[0] + t[2] - hv[0] - hv[2]) / 2) <= BADGE_CENTRE * hw
+                    and abs((t[1] + t[3] - hv[1] - hv[3]) / 2) <= BADGE_CENTRE * hh):
+                pairs.append((h.id, inside[0].id))
+                used.add(inside[0].id)
+        # Labels of badges side by side ("E  E") can be one text box: it cannot be split, so those
+        # badges become one group with it rather than leave a letter floating on the paper.
+        for t in texts:
+            if t.id in used:
+                continue
+            tv = t.view
+            row = [h for h in badges if h.view[1] <= tv[1] and tv[3] <= h.view[3]
+                   and h.view[0] < tv[2] and h.view[2] > tv[0]]
+            if (len({root(h.id) for h in row}) >= 2
+                    and min(h.view[0] for h in row) <= tv[0] and tv[2] <= max(h.view[2] for h in row)):
+                for h in row:
+                    parent[root(h.id)] = root(row[0].id)
+                pairs.append((row[0].id, t.id))
+        labels: dict[str, list] = defaultdict(list)
+        for h, t in pairs:
+            labels[root(h)].append(t)
+        groups: dict[str, list] = defaultdict(list)
+        for e in g:
+            groups[root(e.id)].append(e.id)
+        units = [(tuple(m), tuple(dict.fromkeys(labels.get(r, ()))))
+                 for r, m in groups.items() if len(m) > 1 or r in labels]
+        if units:
+            out[p.index] = units
+    return out
+
+
+def _follow(units, d: set, own: dict, labels: dict, forced_keep: set) -> None:
+    """Members of a group share one fate.
+
+    A user's choice on any member (element, signature or region) carries to the members without one;
+    "keep" wins over "remove". Without a choice, a member removed by a tier takes the other graphics
+    with it, except protected ones (text images, cropped images). Label texts only follow a user's
+    choice, because tiers never remove text.
+    """
+    for members, texts in units:
+        choices = {own[i] for i in members + texts if i in own}
+        if choices:
+            remove = "keep" not in choices
+            for i in members + texts:
+                if i not in own and (not remove or i not in forced_keep):
+                    (d.add if remove else d.discard)(i)
+        elif any(i in d for i in members):
+            d.update(i for i in members if i not in forced_keep and labels.get(i) != "text_image")
+
+
 def signature_pages(pages: list[PageInfo]) -> dict[str, set]:
     sp: dict[str, set] = defaultdict(set)
     for p in pages:
@@ -30,17 +137,19 @@ def signature_pages(pages: list[PageInfo]) -> dict[str, set]:
 
 
 def classify(pages: list[PageInfo], s: Settings, ov: Overrides, sig_pages: dict | None = None,
-             img_feats: dict | None = None, forced_keep: set | None = None):
+             img_feats: dict | None = None, forced_keep: set | None = None, links: dict | None = None):
     """Returns (drops: {page: {id,...}}, labels: {id: class}).
 
     classes:     white | background | repeated | large | other | text | text_repeated | text_image
     img_feats:   image signature -> {"text": score, ...}; images containing text are not removed
                  automatically (setting)
     forced_keep: cropped images – kept unless the user explicitly says "remove"
+    links:       companion_links(pages), computed once per analysis; groups share one fate (_follow)
     """
     img_feats = img_feats or {}
     forced_keep = forced_keep or set()
     sig_pages = sig_pages if sig_pages is not None else signature_pages(pages)
+    links = links if links is not None else companion_links(pages)
     n = len(pages)
     min_pages = max(2, math.ceil(s.repeat_ratio * n)) if n > 1 else 10 ** 9
 
@@ -50,6 +159,7 @@ def classify(pages: list[PageInfo], s: Settings, ov: Overrides, sig_pages: dict 
 
     for p in pages:
         d = set()
+        own: dict[str, str] = {}  # the user's explicit choices on this page
         for e in p.elements:
             if e.kind == TEXT:
                 # Tiers never remove text; only a selection or the "repeated text" setting does.
@@ -63,6 +173,7 @@ def classify(pages: list[PageInfo], s: Settings, ov: Overrides, sig_pages: dict 
                             o = r["action"]
                             break
                 if o:
+                    own[e.id] = o
                     drop = o == "remove"
                 if drop:
                     d.add(e.id)
@@ -101,6 +212,8 @@ def classify(pages: list[PageInfo], s: Settings, ov: Overrides, sig_pages: dict 
             if text_img and s.keep_text_images:
                 drop = False
             o = el_ov.get(e.id) or sig_ov.get(e.sig)
+            if o:
+                own[e.id] = o
             if o == "remove":
                 drop = True
             elif o == "keep":
@@ -109,6 +222,7 @@ def classify(pages: list[PageInfo], s: Settings, ov: Overrides, sig_pages: dict 
                 drop = False
             if drop:
                 d.add(e.id)
+        _follow(links.get(p.index, ()), d, own, labels, forced_keep)
         if d:
             drops[p.index] = d
     return drops, labels

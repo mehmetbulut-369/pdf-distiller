@@ -398,3 +398,66 @@ def test_ink_summary_does_not_hold_the_document_lock(dark):
         th.start()
         th.join(timeout=60)
     assert "r" in out and out["r"]["saving"] > 0
+
+
+# ----------------------------------------------------------------------------- companions
+@pytest.fixture(scope="module")
+def companions():
+    """A picture with a PowerPoint-style shadow image under it, an icon (fill + outline + centred "E"),
+    two icons side by side whose letters are one text box, a yellow highlight filled by a formula and a
+    black bracket around a digit."""
+    from PIL import Image
+
+    pdf = pikepdf.new()
+    fnt = pdf.make_indirect(pikepdf.Dictionary(
+        Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Helvetica,
+        Encoding=pikepdf.Name.WinAnsiEncoding, FirstChar=32, LastChar=255, Widths=pikepdf.Array([556] * 224)))
+    shadow = make_samples.jpeg_image(pdf, Image.new("RGB", (60, 80), (150, 150, 150)))
+    c = "q 1 1 1 rg 0 0 720 405 re f Q\n"
+    c += "q 144 0 0 214 300 20 cm /Shadow Do Q\nq 136 0 0 206 303 26 cm /Photo Do Q\n"
+    icon = "q 1 0.6 0.1 rg {x} 200 28 28 re f Q q 0.8 0.3 0 RG {x} 200 28 28 re S Q\n"
+    c += icon.format(x=650) + make_samples.text(660, 209, 14, "E", (1, 1, 1))
+    c += icon.format(x=600) + icon.format(x=634) + make_samples.text(610, 209, 14, "E   E", (1, 1, 1))
+    c += "q 1 1 0 rg 100 100 60 20 re f Q\n" + make_samples.text(103, 105, 16, "x+y=z", (0, 0, 0))
+    c += "q 0 0 0 rg 100 300 26 40 re f Q\n" + make_samples.text(108, 312, 16, "0", (0, 0, 0))
+    make_samples.add_page(pdf, c, {"Shadow": shadow, "Photo": make_samples.photo(pdf, 1)}, fnt)
+    d = DistillDocument(_bytes(pdf))
+    d.analyze(workers=1)
+    return d
+
+
+def _at(d, kind, x, y):
+    """The smallest element of that kind whose box holds the PDF point (x, y)."""
+    els = [e for e in d.pages[0].elements
+           if e.kind == kind and e.bbox[0] <= x <= e.bbox[2] and e.bbox[1] <= y <= e.bbox[3]]
+    return min(els, key=lambda e: e.area)
+
+
+def test_removing_a_picture_takes_its_shadow(companions):
+    photo, shadow = _at(companions, "image", 370, 120), _at(companions, "image", 302, 22)
+    assert photo.id != shadow.id
+    drops, _ = companions.decide(Settings(), Overrides(elements={photo.id: "remove"}))
+    assert {photo.id, shadow.id} <= drops[0]
+    # a tier that catches only the (larger) shadow takes the picture too; a "keep" on one keeps both
+    drops, _ = companions.decide(Settings(remove_large_images=True, large_threshold=0.105), Overrides())
+    assert {photo.id, shadow.id} <= drops[0]
+    drops, _ = companions.decide(tier_settings(2), Overrides(elements={shadow.id: "keep"}))
+    assert not {photo.id, shadow.id} & drops.get(0, set())
+
+
+def test_removing_an_icon_takes_its_outline_and_letter(companions):
+    fill, stroke, letter = (_at(companions, k, 664, 214) for k in ("fill", "stroke", "text"))
+    drops, _ = companions.decide(Settings(), Overrides(elements={fill.id: "remove"}))
+    assert {fill.id, stroke.id, letter.id} <= drops[0]
+    assert letter.id not in companions.decide(tier_settings(3), Overrides())[0][0]  # tiers never remove text
+    pair = _at(companions, "text", 614, 214)
+    assert pair.id == _at(companions, "text", 645, 214).id  # "E   E" is one box over two icons
+    drops, _ = companions.decide(Settings(), Overrides(elements={_at(companions, "fill", 612, 214).id: "remove"}))
+    assert pair.id in drops[0] and _at(companions, "fill", 646, 214).id in drops[0]
+
+
+def test_highlight_and_bracket_do_not_take_the_text(companions):
+    for x, y in ((130, 110), (102, 302)):
+        g = _at(companions, "fill", x, y)
+        drops, _ = companions.decide(Settings(), Overrides(elements={g.id: "remove"}))
+        assert drops[0] == {g.id}

@@ -75,6 +75,11 @@ Do not make the engine depend on a UI.
   `INK_HEAVY_PAGE` get a warning in the UI. The rendered gauge (`ink_estimate`) stays the reference for the
   overall saving; the report is for "where is the ink going".
 - **Selection in the UI** is by the smallest element at the clicked point (`hitsAt`), not DOM order.
+- **Companions share one fate** (`companion_links`, computed once in `analyze`). Graphics whose boxes overlap
+  by ≥ 80 % are one group: PowerPoint exports a picture's shadow as a separate grey image under it, and a
+  circle is a fill plus a stroke. A single text centred in a small, not black graphic is its label (the "E" on
+  an icon); one text box over a row of such icons joins them. A user's choice on any member carries to the
+  others ("keep" wins); a tier's removal carries only to graphics, never to text or protected images.
 - **Word counter** gets its text from pdfium (which decodes font encodings); text in removed boxes is
   subtracted from the count.
 - **pdfium is not thread-safe and can crash on hostile files:** every pdfium call (page images, ink, text,
